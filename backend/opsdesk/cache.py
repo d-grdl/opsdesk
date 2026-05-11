@@ -1,4 +1,6 @@
+from collections.abc import Awaitable
 from functools import lru_cache
+from typing import cast
 
 from redis.asyncio import Redis
 
@@ -13,11 +15,16 @@ return hits
 
 @lru_cache
 def redis() -> Redis:
-    return Redis.from_url(
-        config().redis_url.get_secret_value(), socket_connect_timeout=3, socket_timeout=5
+    return cast(
+        Redis,
+        Redis.from_url(
+            config().redis_url.get_secret_value(), socket_connect_timeout=3, socket_timeout=5
+        ),
     )
 
 
 async def limited(key: str, maximum: int, seconds: int) -> bool:
-    hits: int = await redis().eval(RATE_LIMIT, 1, f"opsdesk:rate:{key}", seconds)
+    hits = await cast(
+        Awaitable[int], redis().eval(RATE_LIMIT, 1, f"opsdesk:rate:{key}", str(seconds))
+    )
     return hits > maximum

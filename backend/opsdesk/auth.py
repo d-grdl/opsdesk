@@ -21,7 +21,9 @@ class Login(BaseModel):
 
 
 def session_key(token: str) -> str:
-    return "opsdesk:session:" + hashlib.sha256(token.encode()).hexdigest()
+    password_version = config().admin_password_hash.get_secret_value()
+    digest = hashlib.sha256(f"{password_version}:{token}".encode()).hexdigest()
+    return f"opsdesk:session:{digest}"
 
 
 async def session_valid(token: str | None) -> bool:
@@ -73,9 +75,9 @@ async def login(data: Login, request: Request, response: Response) -> None:
     )
 
 
-@router.get("/session", dependencies=[Depends(operator)], status_code=204)
-async def whoami() -> None:
-    pass
+@router.get("/session", dependencies=[Depends(operator)])
+async def whoami() -> dict[str, bool]:
+    return {"authenticated": True}
 
 
 @router.post("/logout", status_code=204)

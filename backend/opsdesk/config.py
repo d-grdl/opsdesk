@@ -35,7 +35,7 @@ class Config(BaseSettings):
             raise ValueError("APP_ORIGIN must be an HTTPS origin or a loopback HTTP origin")
         if not self.admin_password_hash.get_secret_value().startswith("$argon2id$"):
             raise ValueError("ADMIN_PASSWORD_HASH must be an Argon2id hash")
-        self.cipher
+        _ = self.cipher
         return self
 
     @property

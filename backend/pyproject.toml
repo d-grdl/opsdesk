@@ -5,6 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "opsdesk"
 version = "0.1.0"
+description = "Self-hosted infrastructure monitoring, SSH, and webhook inspection"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.12,<4", "alembic>=1.15,<2", "argon2-cffi>=23.1,<26",
@@ -16,8 +18,12 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["httpx>=0.28,<1", "mypy>=1.16,<2", "pytest>=8.3,<10", "pytest-asyncio>=1,<2", "ruff>=0.12,<1"]
 
+[tool.setuptools]
+packages = ["opsdesk"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]
