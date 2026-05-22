@@ -196,7 +196,7 @@ async def run_until_shutdown() -> None:
 
 def main() -> None:
     configure_logging()
-    start_http_server(9101)
+    start_http_server(9101, addr=config().worker_metrics_host)
     with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
         asyncio.run(run_until_shutdown())
 

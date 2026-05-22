@@ -1,0 +1,86 @@
+name: opsdesk
+
+x-runtime: &runtime
+  image: opsdesk-backend:local
+  build: ./backend
+  init: true
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  environment:
+    APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
+    DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+    REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:?Generate ADMIN_PASSWORD_HASH}
+    ENCRYPTION_KEYS: ${ENCRYPTION_KEYS:?Generate ENCRYPTION_KEYS}
+    SESSION_HOURS: ${SESSION_HOURS:-8}
+    HTTP_ALLOWED_NETWORKS: ${HTTP_ALLOWED_NETWORKS:-[]}
+    WORKER_METRICS_HOST: "0.0.0.0"
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: opsdesk
+      POSTGRES_USER: opsdesk
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes: [postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "opsdesk", "-d", "opsdesk"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  migrate:
+    <<: *runtime
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *runtime
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    <<: *runtime
+    restart: unless-stopped
+    command: ["python", "-m", "opsdesk.worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports: ["127.0.0.1:8080:8080"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  postgres:

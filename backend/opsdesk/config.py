@@ -18,6 +18,7 @@ class Config(BaseSettings):
     session_hours: int = Field(8, ge=1, le=24)
     http_allowed_networks: list[IPv4Network | IPv6Network] = []
     worker_concurrency: int = Field(8, ge=1, le=32)
+    worker_metrics_host: str = "127.0.0.1"
 
     @model_validator(mode="after")
     def validate_config(self) -> "Config":

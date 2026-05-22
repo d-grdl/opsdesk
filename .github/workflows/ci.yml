@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: opsdesk_test
+          POSTGRES_USER: opsdesk
+          POSTGRES_PASSWORD: opsdesk-test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U opsdesk -d opsdesk_test"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 12
+    env:
+      OPSDESK_TEST_DATABASE_URL: postgresql+asyncpg://opsdesk:opsdesk-test@localhost:5432/opsdesk_test
+      OPSDESK_TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install uv==0.13.13
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync mypy opsdesk
+      - run: uv run --no-sync pytest
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  images:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare isolated Compose configuration
+        run: |
+          docker build --tag opsdesk-backend:local backend
+          cp .env.example .env
+          docker run --rm -i --entrypoint python opsdesk-backend:local - >> .env <<'PY'
+          from argon2 import PasswordHasher
+          from cryptography.fernet import Fernet
+
+          print(f"ADMIN_PASSWORD_HASH='{PasswordHasher().hash('ci-operator-password')}'")
+          print(f"ENCRYPTION_KEYS={Fernet.generate_key().decode()}")
+          PY
+          docker compose config --quiet
+      - run: docker compose up --build --wait --wait-timeout 180
+      - name: Smoke-test the deployed application
+        run: |
+          curl --fail --silent http://localhost:8080/health
+          curl --fail --silent http://localhost:8080/servers | grep '<title>OpsDesk</title>'
+          curl --fail --silent --cookie-jar /tmp/opsdesk-cookie \
+            -H 'Origin: http://localhost:8080' -H 'Content-Type: application/json' \
+            --data '{"password":"ci-operator-password"}' http://localhost:8080/api/auth/login
+          curl --fail --silent --cookie /tmp/opsdesk-cookie http://localhost:8080/api/overview
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://localhost:8080/metrics)" = 404
+      - if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down --volumes
