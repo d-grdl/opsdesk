@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from prometheus_client import Counter, Histogram, start_http_server
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -136,10 +136,10 @@ async def retention() -> None:
         captures_before = time - timedelta(days=options.capture_retention_days)
         await db.execute(
             delete(Sample).where(
-                Sample.time.in_(
-                    select(Sample.time)
+                tuple_(Sample.time, Sample.target_id).in_(
+                    select(Sample.time, Sample.target_id)
                     .where(Sample.time < samples_before)
-                    .order_by(Sample.time)
+                    .order_by(Sample.time, Sample.target_id)
                     .limit(10000)
                 )
             )
@@ -168,7 +168,10 @@ async def work() -> None:
         while True:
             try:
                 if now() >= heartbeat_due:
-                    await redis().setex("opsdesk:worker", 45, "online")
+                    try:
+                        await redis().setex("opsdesk:worker", 45, "online")
+                    except RedisError:
+                        log.warning("Worker heartbeat unavailable")
                     heartbeat_due = now() + timedelta(seconds=10)
                 if now() >= cleanup_due:
                     await retention()

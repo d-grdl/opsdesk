@@ -1,11 +1,10 @@
 import asyncio
-import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 import asyncssh
 from cryptography.fernet import InvalidToken
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from opsdesk.config import config
 from opsdesk.models import Target
@@ -86,7 +85,7 @@ async def connect(target: Target) -> AsyncIterator[asyncssh.SSHClientConnection]
         InvalidToken,
         asyncssh.KeyImportError,
         asyncssh.KeyEncryptionError,
-        json.JSONDecodeError,
+        ValidationError,
     ) as exc:
         raise SSHError("Stored SSH credential or host key could not be loaded") from exc
     except (asyncssh.Error, OSError, TimeoutError) as exc:

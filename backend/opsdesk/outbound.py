@@ -8,6 +8,7 @@ from time import monotonic
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.client_middlewares import ClientHandlerType
+from aiohttp.connector import Connection
 from yarl import URL
 
 from opsdesk.config import config
@@ -54,9 +55,8 @@ def address_allowed(value: str) -> bool:
         address.sixtofour or address.teredo or any(address in prefix for prefix in NAT64_PREFIXES)
     ):
         return False
-    return address.is_global or any(
-        address in network for network in config().http_allowed_networks
-    )
+    public = address.is_global and not (isinstance(address, IPv6Address) and address.is_site_local)
+    return public or any(address in network for network in config().http_allowed_networks)
 
 
 # IPv6 translation prefixes can reach IPv4 addresses outside the IPv6 policy.
@@ -103,30 +103,6 @@ async def pinned_resolver(url: URL) -> PinnedResolver:
     )
 
 
-async def certificate_expiry(resolver: PinnedResolver, port: int) -> datetime | None:
-    # Use the same vetted DNS results while preserving SNI and certificate verification.
-    for address in resolver.addresses:
-        try:
-            async with asyncio.timeout(1.5):
-                _, writer = await asyncio.open_connection(
-                    address["host"],
-                    port,
-                    ssl=TLS_CONTEXT,
-                    server_hostname=resolver.host,
-                )
-                try:
-                    tls: ssl.SSLObject = writer.get_extra_info("ssl_object")
-                    certificate = tls.getpeercert()
-                    expires = certificate.get("notAfter") if certificate else None
-                    if isinstance(expires, str):
-                        return datetime.fromtimestamp(ssl.cert_time_to_seconds(expires), UTC)
-                finally:
-                    writer.close()
-        except (OSError, TimeoutError):
-            continue
-    return None
-
-
 async def request(
     value: str,
     method: str,
@@ -137,6 +113,19 @@ async def request(
 ) -> tuple[int, int, datetime | None]:
     url = parse_url(value)
     attempted = False
+    expiry = None
+
+    class CertificateRequest(aiohttp.ClientRequest):
+        async def send(self, conn: Connection) -> aiohttp.ClientResponse:
+            nonlocal expiry
+            # The transport can already be released by the time headers are returned.
+            transport = conn.transport
+            tls = transport.get_extra_info("ssl_object") if transport else None
+            certificate = tls.getpeercert() if tls else None
+            expires = certificate.get("notAfter") if certificate else None
+            if isinstance(expires, str):
+                expiry = datetime.fromtimestamp(ssl.cert_time_to_seconds(expires), UTC)
+            return await super().send(conn)
 
     async def send_once(
         outgoing: aiohttp.ClientRequest,
@@ -161,12 +150,14 @@ async def request(
                     trust_env=False,
                     auto_decompress=False,
                     cookie_jar=aiohttp.DummyCookieJar(),
+                    request_class=CertificateRequest if check_tls else aiohttp.ClientRequest,
                 ) as client,
                 client.request(
                     method,
                     url,
                     data=data,
                     headers=headers,
+                    skip_auto_headers={"Content-Type"},
                     allow_redirects=False,
                     middlewares=(send_once,),
                 ) as response,
@@ -181,11 +172,4 @@ async def request(
     except (OSError, aiohttp.ClientError) as exc:
         raise OutboundError("Could not reach destination") from exc
 
-    expiry = None
-    if check_tls and url.scheme == "https" and url.port:
-        try:
-            async with asyncio.timeout(2):
-                expiry = await certificate_expiry(resolver, url.port)
-        except TimeoutError:
-            pass
     return status, duration, expiry

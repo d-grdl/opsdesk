@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import suppress
 
 from fastapi import WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
@@ -19,10 +20,10 @@ async def publish(topic: str) -> None:
 
 
 async def feed(socket: WebSocket) -> None:
-    if not await websocket_authorized(socket):
-        await socket.close(1008)
-        return
     try:
+        if not await websocket_authorized(socket):
+            await socket.close(1008)
+            return
         async with redis().pubsub() as stream:
             await stream.subscribe(CHANNEL)
             await socket.accept()
@@ -32,11 +33,13 @@ async def feed(socket: WebSocket) -> None:
                 while True:
                     event = await stream.get_message(ignore_subscribe_messages=True, timeout=5)
                     if event:
-                        await socket.send_text(event["data"].decode())
+                        async with asyncio.timeout(10):
+                            await socket.send_text(event["data"].decode())
 
             async def receive() -> None:
-                while True:
-                    await socket.receive_text()
+                while (await socket.receive())["type"] != "websocket.disconnect":
+                    pass
+                raise WebSocketDisconnect()
 
             async def watchdog() -> None:
                 while True:
@@ -56,6 +59,7 @@ async def feed(socket: WebSocket) -> None:
                 await asyncio.gather(*tasks, return_exceptions=True)
     except (WebSocketDisconnect, OSError):
         pass
-    except RedisError:
+    except (RedisError, TimeoutError):
         log.warning("Live update connection lost")
-        await socket.close(1011)
+        with suppress(WebSocketDisconnect, OSError):
+            await socket.close(1011)

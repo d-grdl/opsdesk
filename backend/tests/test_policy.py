@@ -1,3 +1,4 @@
+import asyncio
 import ssl
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address, ip_network
@@ -6,14 +7,18 @@ from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
+from argon2 import PasswordHasher
 from cryptography import x509
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
-from opsdesk import outbound
-from opsdesk.schemas import CommandInput
+from opsdesk import main, outbound
+from opsdesk.config import Config
+from opsdesk.schemas import CommandInput, Reading
 from opsdesk.ssh import parse_metrics
 
 LINUX_OUTPUT = """cpu 100 20 30 400 10 0 0 0 0 0
@@ -67,6 +72,7 @@ def test_rejects_unsupported_destinations(value: str) -> None:
         "ff02::1",
         "64:ff9b::7f00:1",
         "2002:7f00:1::",
+        "fec0::1",
     ],
 )
 def test_default_denies_non_public_addresses(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
@@ -78,6 +84,54 @@ def test_default_denies_non_public_addresses(monkeypatch: pytest.MonkeyPatch, ad
 def test_command_requires_one_printable_line() -> None:
     with pytest.raises(ValidationError):
         CommandInput(name="Interrupted", text="uptime\nwhoami")
+
+
+def test_validation_rejects_database_unsafe_values() -> None:
+    with pytest.raises(ValidationError):
+        CommandInput(name="Invalid\0name", text="uptime")
+    with pytest.raises(ValidationError):
+        Reading.model_validate({"ok": True, "load": "NaN"})
+
+
+@pytest.mark.parametrize(
+    "origin", ["https://example.org:443", "https://example.org?", "https://a:"]
+)
+def test_configuration_rejects_noncanonical_origins_without_echoing_secrets(origin: str) -> None:
+    with pytest.raises(ValidationError) as error:
+        Config.model_validate(
+            dict(
+                app_origin=origin,
+                database_url="postgresql+asyncpg://operator:private-value@db/opsdesk",
+                redis_url="redis://redis/0",
+                admin_password_hash=PasswordHasher().hash("fixture password"),
+                encryption_keys=Fernet.generate_key().decode(),
+            )
+        )
+    assert "APP_ORIGIN" in str(error.value)
+    assert "private-value" not in str(error.value)
+
+
+async def test_api_body_limits_apply_before_json_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    origin = "http://localhost:8080"
+    monkeypatch.setattr(main, "config", lambda: SimpleNamespace(app_origin=origin))
+
+    async def large_body():
+        for _ in range(5):
+            yield b" " * 65536
+
+    async def slow_body():
+        yield b"{"
+        await asyncio.Event().wait()
+
+    async with AsyncClient(transport=ASGITransport(app=main.app), base_url=origin) as client:
+        assert (await client.post("/api/auth/login", content=large_body())).status_code == 403
+        headers = {"Origin": origin, "Content-Type": "application/json"}
+        large = await client.post("/api/auth/login", headers=headers, content=large_body())
+        assert large.status_code == 413
+        monkeypatch.setattr(main, "API_BODY_TIMEOUT", 0.05)
+        slow = await client.post("/api/auth/login", headers=headers, content=slow_body())
+        assert slow.status_code == 408
+        assert (await client.post("/api/auth/login/", headers=headers)).status_code == 404
 
 
 async def test_outbound_does_not_follow_redirects_or_resend(
@@ -158,6 +212,13 @@ async def test_https_checks_verify_and_read_expiration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     server, client, expected = local_tls
+    connections = 0
+
+    def count_connection(*_: object) -> None:
+        nonlocal connections
+        connections += 1
+
+    server.set_servername_callback(count_connection)
     monkeypatch.setattr(outbound, "address_allowed", lambda address: address == "127.0.0.1")
 
     async def health(_: web.Request) -> web.Response:
@@ -176,5 +237,6 @@ async def test_https_checks_verify_and_read_expiration(
         monkeypatch.setattr(outbound, "TLS_CONTEXT", client)
         status, elapsed, expiry = await outbound.request(url, "GET", check_tls=True)
         assert status == 204 and elapsed >= 0 and expiry == expected
+        assert connections == 2
     finally:
         await runner.cleanup()

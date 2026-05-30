@@ -32,6 +32,7 @@ PRIVATE_HEADER = re.compile(
     r"authorization|cookie|token|signature|secret|password|credential|api[-_]?key", re.I
 )
 CONTENT_ENCODING = {"gzip", "deflate", "br", "identity", "zstd"}
+REPLAY_HEADERS = {"content-type", "content-encoding"}
 
 
 class HookInput(Input):
@@ -191,9 +192,15 @@ async def ingest(id: UUID, incoming: Request, db: Db) -> dict[str, str]:
     except ClientDisconnect as exc:
         raise HTTPException(400, "Incomplete webhook body") from exc
 
+    incoming_headers = sorted(
+        incoming.headers.items(), key=lambda pair: pair[0] not in REPLAY_HEADERS
+    )
     headers = [
-        (name, "[redacted]" if PRIVATE_HEADER.search(name) else value[:1024])
-        for name, value in list(incoming.headers.items())[:64]
+        (
+            name,
+            "[redacted]" if PRIVATE_HEADER.search(name) else value[:1024].replace("\0", "\ufffd"),
+        )
+        for name, value in incoming_headers[:64]
     ]
     current = await db.scalar(select(Hook).where(Hook.id == id).with_for_update(read=True))
     if (
@@ -206,9 +213,9 @@ async def ingest(id: UUID, incoming: Request, db: Db) -> dict[str, str]:
         hook_id=id,
         method=incoming.method,
         size=len(body),
-        content_type=incoming.headers.get("content-type", "")[:256],
+        content_type=incoming.headers.get("content-type", "")[:256].replace("\0", "\ufffd"),
         headers=headers,
-        query=str(incoming.url.query)[:4096],
+        query=incoming.scope["query_string"][:4096].decode("latin-1").replace("\0", "\ufffd"),
         body=config().cipher.encrypt(bytes(body)),
     )
     db.add(item)
@@ -282,13 +289,36 @@ async def capture_details(id: UUID, capture_id: UUID, db: Db) -> CaptureDetails:
     )
 
 
+def replay_headers(item: Capture) -> dict[str, str]:
+    types = [value for name, value in item.headers if name.lower() == "content-type"]
+    encodings = [value for name, value in item.headers if name.lower() == "content-encoding"]
+    content_type = types[0] if types else item.content_type
+    if (
+        len(types) > 1
+        or len(content_type) >= 1024
+        or any(not (" " <= char <= "~" or char == "\t") for char in content_type)
+    ):
+        raise HTTPException(422, "Captured Content-Type cannot be replayed safely")
+    codings = [coding.strip().lower() for value in encodings for coding in value.split(",")]
+    if any(len(value) >= 1024 for value in encodings) or any(
+        coding not in CONTENT_ENCODING for coding in codings
+    ):
+        raise HTTPException(422, "Captured Content-Encoding is unsupported")
+    headers = {"Content-Type": content_type} if content_type else {}
+    if codings:
+        headers["Content-Encoding"] = ", ".join(codings)
+    return headers
+
+
 @router.post("/{id}/captures/{capture_id}/replay", response_model=DeliveryView)
 async def replay(id: UUID, capture_id: UUID, data: ReplayInput, db: Db) -> Delivery:
     hook = await find_hook(db, id, lock=True)
     item = await find_capture(db, id, capture_id)
     previous = await db.get(Delivery, data.delivery_id)
-    if previous and previous.capture_id == capture_id:
-        return previous
+    if previous:
+        if previous.capture_id == capture_id and previous.destination == data.destination:
+            return previous
+        raise HTTPException(409, "Delivery ID is unavailable")
     if not hook.enabled or not hook.replay_url or hook.replay_url != data.destination:
         raise HTTPException(409, "Confirm the current replay destination")
     if await limited("replay", 30, 60):
@@ -297,6 +327,7 @@ async def replay(id: UUID, capture_id: UUID, data: ReplayInput, db: Db) -> Deliv
         body = config().cipher.decrypt(item.body)
     except InvalidToken as exc:
         raise HTTPException(503, "Capture encryption key unavailable") from exc
+    headers = replay_headers(item)
 
     delivery_id = await db.scalar(
         insert(Delivery)
@@ -312,17 +343,17 @@ async def replay(id: UUID, capture_id: UUID, data: ReplayInput, db: Db) -> Deliv
     )
     await db.commit()
     delivery = await db.get(Delivery, data.delivery_id)
-    if delivery is None or delivery.capture_id != capture_id:
+    if (
+        delivery is None
+        or delivery.capture_id != capture_id
+        or delivery.destination != data.destination
+    ):
         raise HTTPException(409, "Delivery ID is unavailable")
     if delivery_id is None:
         return delivery
 
     # Release the read transaction before network I/O. The recorded pending row survives crashes.
     destination, method = delivery.destination, item.method
-    headers = {"Content-Type": item.content_type} if item.content_type else {}
-    for name, value in item.headers:
-        if name.lower() == "content-encoding" and value.lower() in CONTENT_ENCODING:
-            headers["Content-Encoding"] = value
     db.expunge(delivery)
     await db.rollback()
     try:

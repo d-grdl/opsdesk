@@ -7,6 +7,8 @@ from uuid import UUID
 import asyncssh
 from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import Field, ValidationError
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from opsdesk.auth import websocket_authorized
 from opsdesk.db import sessions
@@ -26,11 +28,16 @@ class TerminalMessage(Input):
 
 
 async def terminal(socket: WebSocket, target_id: UUID) -> None:
-    if not await websocket_authorized(socket):
-        await socket.close(1008)
+    try:
+        if not await websocket_authorized(socket):
+            await socket.close(1008)
+            return
+        async with sessions()() as db:
+            target = await db.get(Target, target_id)
+    except (RedisError, SQLAlchemyError):
+        log.warning("Terminal dependency unavailable")
+        await socket.close(1013)
         return
-    async with sessions()() as db:
-        target = await db.get(Target, target_id)
     if target is None or target.kind != "server":
         await socket.close(1008)
         return
@@ -62,7 +69,12 @@ async def terminal(socket: WebSocket, target_id: UUID) -> None:
 
                 async def input_stream() -> None:
                     while True:
-                        message = TerminalMessage.model_validate_json(await socket.receive_text())
+                        frame = await socket.receive()
+                        if frame["type"] == "websocket.disconnect":
+                            raise WebSocketDisconnect(frame["code"])
+                        if (text := frame.get("text")) is None:
+                            raise SSHError("Expected a text message")
+                        message = TerminalMessage.model_validate_json(text)
                         if message.type == "resize":
                             process.change_terminal_size(message.cols, message.rows)
                         else:
@@ -89,7 +101,7 @@ async def terminal(socket: WebSocket, target_id: UUID) -> None:
         except SSHError as exc:
             with suppress(WebSocketDisconnect, OSError):
                 await socket.send_json({"error": str(exc)})
-        except (asyncssh.Error, OSError, TimeoutError, ValidationError):
+        except (asyncssh.Error, OSError, RedisError, TimeoutError, ValidationError):
             with suppress(WebSocketDisconnect, OSError):
                 await socket.send_json({"error": "Terminal session ended"})
         finally:

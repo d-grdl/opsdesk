@@ -24,7 +24,7 @@ from opsdesk.models import Capture, Target
 from opsdesk.ssh import collect, connect
 from tests.test_policy import LINUX_OUTPUT
 
-ORIGIN = "http://localhost:8080"
+ORIGIN = "https://opsdesk.test"
 DATABASE = os.getenv("OPSDESK_TEST_DATABASE_URL")
 REDIS = os.getenv("OPSDESK_TEST_REDIS_URL")
 BACKEND = Path(__file__).resolve().parents[1]
@@ -116,8 +116,25 @@ async def test_operator_workflows(monkeypatch: pytest.MonkeyPatch) -> None:
                 "/api/auth/login", json={"password": "test-operator-password"}
             )
             assert login.status_code == 204
-            assert "HttpOnly" in login.headers["set-cookie"]
+            cookie = login.headers["set-cookie"]
+            assert cookie.startswith("__Host-opsdesk_session=")
+            assert all(
+                flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=strict", "Path=/")
+            )
+            assert "Domain=" not in cookie
             assert (await client.get("/api/auth/session")).json() == {"authenticated": True}
+            previous_token = client.cookies.get("__Host-opsdesk_session")
+            assert previous_token is not None
+            assert (
+                await client.post("/api/auth/login", json={"password": "test-operator-password"})
+            ).status_code == 204
+            assert client.cookies.get("__Host-opsdesk_session") != previous_token
+            assert (
+                await client.get(
+                    "/api/auth/session",
+                    headers={"Cookie": f"__Host-opsdesk_session={previous_token}"},
+                )
+            ).status_code == 401
             assert (
                 await client.put(
                     "/api/settings", headers={"Origin": "https://invalid.example"}, json={}
@@ -242,6 +259,24 @@ async def test_operator_workflows(monkeypatch: pytest.MonkeyPatch) -> None:
                     },
                 )
             ).status_code == 409
+            assert (
+                await client.post(
+                    delivery_path, json={**data, "destination": "https://example.org"}
+                )
+            ).status_code == 409
+            encoded = await client.post(
+                public_path,
+                headers={**headers, "Content-Encoding": "unsupported"},
+                content=b"encoded content",
+            )
+            assert encoded.status_code == 202
+            assert (
+                await client.post(
+                    f"{root}/{encoded.json()['id']}/replay",
+                    json={**data, "delivery_id": str(uuid4())},
+                )
+            ).status_code == 422
+            assert calls == [(raw, None)]
             await client.post(f"/api/hooks/{hook['id']}/rotate")
             assert (await client.post(public_path, headers=headers)).status_code == 404
             assert (await client.delete(f"/api/hooks/{hook['id']}")).status_code == 204

@@ -5,9 +5,9 @@ from cryptography.fernet import Fernet
 
 
 def main() -> None:
-    password = getpass.getpass("New operator password (at least 14 characters): ")
-    if not 14 <= len(password) <= 1024:
-        raise SystemExit("Password must contain 14 to 1024 characters")
+    password = getpass.getpass("New operator password (at least 15 characters): ")
+    if not 15 <= len(password) <= 1024:
+        raise SystemExit("Password must contain 15 to 1024 characters")
     if password != getpass.getpass("Confirm password: "):
         raise SystemExit("Passwords do not match")
     print(f"ADMIN_PASSWORD_HASH='{PasswordHasher().hash(password)}'")

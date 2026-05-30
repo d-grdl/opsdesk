@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import Interval, func, literal, select, update
+from sqlalchemy.exc import IntegrityError
 
 from opsdesk.auth import operator
 from opsdesk.cache import redis
@@ -62,7 +63,12 @@ async def configure(db: Db, data: TargetInput, target: Target | None) -> Target:
     target.enabled = data.enabled
     target.lease = None
     target.next_check = now()
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        if server_id and getattr(exc.orig, "sqlstate", None) == "23503":
+            raise HTTPException(409, "The selected SSH server was deleted") from exc
+        raise
     return target
 
 

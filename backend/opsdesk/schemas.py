@@ -4,7 +4,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, model_validator
 
-Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Label = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$"
+    ),
+]
 
 
 class Input(BaseModel):
@@ -45,6 +50,8 @@ TargetInput = Annotated[ServerInput | HttpInput, Field(discriminator="kind")]
 
 
 class Reading(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     ok: bool
     error: str | None = None
     cpu: float | None = None
