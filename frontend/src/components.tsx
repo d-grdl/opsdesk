@@ -1,5 +1,5 @@
 import { AlertCircle, X } from 'lucide-react'
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import type { Target } from './types'
 
 export function Heading({ title, children }: { title: string; children?: ReactNode }) {
@@ -40,10 +40,16 @@ export function Modal({ title, close, children }: {
   title: string; close: () => void; children: ReactNode
 }) {
   const node = useRef<HTMLDialogElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = node.current
-    dialog?.showModal()
-    return () => dialog?.close()
+    if (!dialog) return
+    const opener = document.activeElement
+    dialog.showModal()
+    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
+    return () => {
+      dialog.close()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus()
+    }
   }, [])
   return <dialog ref={node} onCancel={(event) => { event.preventDefault(); close() }}
     aria-label={title}>

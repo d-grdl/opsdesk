@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { formatUptime } from './components'
+import { formatDate, formatUptime } from './components'
 import type { Reading, Sample } from './types'
 
 interface Series { key: keyof Reading; label: string; color: string }
@@ -109,5 +109,25 @@ export function Chart({ data, mode }: { data: Sample[]; mode: ChartMode }) {
       {series.map(({ label, color }) => <span key={label}><i style={{ background: 'var(' + color + ')' }} />
         {label}</span>)}
     </div>
+    <details className="inset">
+      <summary>View chart data</summary>
+      <div className="table-scroll">
+        <table>
+          <caption className="sr-only">Measurements shown in the history chart</caption>
+          <thead><tr><th scope="col">Time</th>{series.map(({ key, label }) =>
+            <th scope="col" key={key}>{label}{mode === 'utilization' ? ' (%)' : mode === 'latency' ? ' (ms)' : ''}</th>
+          )}</tr></thead>
+          <tbody>{data.map(({ time, result }) => <tr key={time}>
+            <th scope="row"><time dateTime={time}>{formatDate(time)}</time></th>
+            {series.map(({ key }) => {
+              const value = result[key]
+              return <td key={key}>{typeof value === 'number'
+                ? mode === 'uptime' ? formatUptime(value) : value
+                : 'Unavailable'}</td>
+            })}
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </details>
   </>
 }

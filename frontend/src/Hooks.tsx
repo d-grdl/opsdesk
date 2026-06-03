@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, Copy, Download, KeyRound, Pencil, Plus, Repeat2, Trash2, Webhook } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router'
 import { api, json, useData } from './api'
 import { Badge, Empty, ErrorMessage, Heading, Modal, Pending, formatBytes, formatDate } from './components'
@@ -10,14 +10,19 @@ type Token = Hook & { token: string }
 const methods = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 
 function CopyField({ label, value }: { label: string; value: string }) {
+  const id = useId()
   const [status, setStatus] = useState('')
-  return <div><label>{label}<div className="copy-field">
-    <input className="mono" readOnly value={value} onFocus={(event) => event.currentTarget.select()} />
-    <button type="button" title={'Copy ' + label} aria-label={'Copy ' + label} onClick={() => {
-      void navigator.clipboard.writeText(value).then(() => setStatus('Copied'),
-        () => setStatus('Select the value to copy it'))
+  return <div><label htmlFor={id}>{label}</label><div className="copy-field">
+    <input id={id} className="mono" readOnly value={value} onFocus={(event) => event.currentTarget.select()} />
+    <button type="button" title={'Copy ' + label} aria-label={'Copy ' + label} onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(value)
+        setStatus('Copied')
+      } catch {
+        setStatus('Select the value to copy it')
+      }
     }}><Copy size={15} /></button>
-  </div></label>{status && <small role="status">{status}</small>}</div>
+  </div>{status && <small role="status">{status}</small>}</div>
 }
 
 function HookForm({ endpoint, saved, close }: {
@@ -37,7 +42,7 @@ function HookForm({ endpoint, saved, close }: {
   }
   return <Modal title={endpoint ? 'Edit webhook endpoint' : 'Add webhook endpoint'} close={close}>
     <form onSubmit={submit}>
-      <label>Name<input name="name" required maxLength={100} defaultValue={endpoint?.name} autoFocus /></label>
+      <label>Name<input name="name" required maxLength={100} defaultValue={endpoint?.name} data-initial-focus /></label>
       <label>Replay destination<input name="replay_url" type="url" maxLength={2048}
         placeholder="https://staging.example.com/webhook" defaultValue={endpoint?.replay_url ?? ''} />
         <small>Optional. Each replay requires confirmation of this URL.</small></label>
@@ -80,12 +85,11 @@ function Payload({ capture }: { capture: CaptureDetails }) {
 function CaptureInspector({ hook, capture, close }: { hook: Hook; capture: Capture; close: () => void }) {
   const cache = useQueryClient()
   const [tab, setTab] = useState<'Payload' | 'Headers' | 'Deliveries'>('Payload')
-  const [confirmation, setConfirmation] = useState<string | null>(null)
+  const [confirmation, setConfirmation] = useState<{ delivery_id: string; destination: string } | null>(null)
   const root = '/hooks/' + hook.id + '/captures/' + capture.id
   const details = useData<CaptureDetails>(['capture', hook.id, capture.id], root)
   const replay = useMutation({
-    mutationFn: (id: string) => api<Delivery>(root + '/replay',
-      json('POST', { delivery_id: id, destination: hook.replay_url })),
+    mutationFn: (data: NonNullable<typeof confirmation>) => api<Delivery>(root + '/replay', json('POST', data)),
     onSuccess: async () => {
       await cache.invalidateQueries({ queryKey: ['capture', hook.id, capture.id] })
       setConfirmation(null)
@@ -121,15 +125,15 @@ function CaptureInspector({ hook, capture, close }: { hook: Hook; capture: Captu
         </div><p className="mono break">{item.destination}</p>
         {item.error && <p className="muted">{item.error}</p>}
       </div>)}</div> : <Empty>No replay deliveries.</Empty>)}
-    {hook.replay_url && hook.enabled && <div className="form-actions">
-      <button disabled={!details.data || confirmation !== null} onClick={() => {
+    {hook.replay_url && hook.enabled && !confirmation && <div className="form-actions">
+      <button disabled={!details.data} onClick={() => {
         replay.reset()
-        setConfirmation(crypto.randomUUID())
+        if (hook.replay_url) setConfirmation({ delivery_id: crypto.randomUUID(), destination: hook.replay_url })
       }}><Repeat2 size={16} /> Replay request</button>
     </div>}
     {confirmation && <section className="confirmation" aria-label="Confirm replay">
       <strong>Send {capture.method} to this destination?</strong>
-      <p className="mono break">{hook.replay_url}</p>
+      <p className="mono break">{confirmation.destination}</p>
       <p className="muted">The destination may make changes when it receives this request.</p>
       <ErrorMessage error={replay.error} />
       <div className="row wrap">
@@ -212,7 +216,8 @@ export function Hooks() {
     {hooks.isPending ? <Pending /> : selected ? <div className="split">
       <section className="panel resource-list" aria-label="Webhook endpoints">
         {hooks.data?.map((hook) => <button className={'resource ' + (hook.id === selected.id ? 'selected' : '')}
-          key={hook.id} onClick={() => setParams({ endpoint: hook.id }, { replace: true })}>
+          key={hook.id} aria-pressed={hook.id === selected.id}
+          onClick={() => setParams({ endpoint: hook.id }, { replace: true })}>
           <Webhook size={17} /><span><strong>{hook.name}</strong></span>
           <Badge tone={hook.enabled ? 'green' : 'neutral'}>{hook.enabled ? 'Enabled' : 'Paused'}</Badge>
         </button>)}

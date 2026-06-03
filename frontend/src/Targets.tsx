@@ -45,7 +45,7 @@ function TargetForm({ kind, target, servers, close, saved }: {
   return <Modal title={target ? 'Edit ' + target.name : kind === 'server' ? 'Add server' : 'Add HTTP check'}
     close={close}>
     <form onSubmit={submit}>
-      <label>Name<input name="name" maxLength={100} defaultValue={target?.name} required autoFocus /></label>
+      <label>Name<input name="name" maxLength={100} defaultValue={target?.name} required data-initial-focus /></label>
       {kind === 'server' ? <>
         <div className="form-grid">
           <label>Host<input name="host" placeholder="server.example.com" maxLength={253}
@@ -208,6 +208,7 @@ export function Targets({ kind }: { kind: Target['kind'] }) {
     {query.isPending ? <Pending /> : items.length ? <div className="split">
       <section className="panel resource-list" aria-label={kind === 'server' ? 'Servers' : 'HTTP checks'}>
         {items.map((item) => <button className={'resource ' + (item.id === selected?.id ? 'selected' : '')}
+          aria-pressed={item.id === selected?.id}
           key={item.id} onClick={() => setParams({ target: item.id }, { replace: true })}>
           <Icon size={17} /><span><strong>{item.name}</strong>
             <small>{item.kind === 'server' ? item.config.host : item.config.url}</small></span>

@@ -96,7 +96,7 @@ function CommandManager() {
     </div> : !commands.isError && <Empty>No saved commands.</Empty>}
     {(mode === 'new' || mode === 'edit') && <Modal title={mode === 'new' ? 'Add command' : 'Edit command'}
       close={close}><form onSubmit={submit}>
-      <label>Name<input name="name" required maxLength={100} defaultValue={selected?.name} autoFocus /></label>
+      <label>Name<input name="name" required maxLength={100} defaultValue={selected?.name} data-initial-focus /></label>
       <label>Shell command<input className="mono" name="text" required maxLength={4096}
         spellCheck={false} defaultValue={selected?.text} />
         <small>Commands are inserted into the terminal for review before execution.</small></label>

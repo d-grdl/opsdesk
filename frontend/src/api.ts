@@ -32,7 +32,7 @@ export const json = (method: string, data?: unknown): RequestInit => ({
 
 export function useData<T>(key: readonly unknown[], path: string, enabled = true) {
   return useQuery({
-    queryKey: key, queryFn: () => api<T>(path), enabled,
+    queryKey: key, queryFn: ({ signal }) => api<T>(path, { signal }), enabled,
     refetchInterval: enabled ? 30_000 : false,
   })
 }

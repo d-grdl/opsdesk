@@ -129,7 +129,7 @@ export default function TerminalPage() {
   const targets = useData<Target[]>(['targets'], '/targets')
   const target = targets.data?.find((item) => item.id === id)
   if (targets.isPending) return <Pending />
-  if (targets.isError) return <ErrorMessage error={targets.error} />
+  if (targets.isError && !targets.data) return <ErrorMessage error={targets.error} />
   if (target?.kind !== 'server') return <ErrorMessage error={new Error('Server not found')} />
   return <ServerTerminal key={target.id} target={target} />
 }

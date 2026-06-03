@@ -75,6 +75,11 @@ button:disabled { opacity: .5; cursor: default; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; text-underline-offset: 3px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.skip-link {
+  position: fixed; top: 12px; left: 12px; z-index: 10; padding: 10px 14px;
+  background: var(--panel); color: var(--text); transform: translateY(-160%);
+}
+.skip-link:focus { transform: none; }
 h1, h2, h3, p, dl { margin: 0; }
 h1 { font-size: clamp(25px, 3vw, 35px); line-height: 1.15; letter-spacing: -.045em; }
 h2 { font-size: 16px; font-weight: 680; letter-spacing: -.015em; }

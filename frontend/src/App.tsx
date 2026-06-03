@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity, Bell, Boxes, Globe, LayoutDashboard, LogOut, Moon,
   Network, Server, Settings as SettingsIcon, Sun, Webhook,
@@ -14,6 +14,7 @@ import { SettingsPage } from './Settings'
 import type { Overview } from './types'
 
 const TerminalPage = lazy(() => import('./Terminal'))
+const sessionKey = ['session'] as const
 
 const nav = [
   { title: 'Overview', route: '/', icon: LayoutDashboard },
@@ -32,7 +33,10 @@ function Login({ themeButton }: { themeButton: React.ReactNode }) {
   const cache = useQueryClient()
   const login = useMutation({
     mutationFn: (password: string) => api<void>('/auth/login', json('POST', { password })),
-    onSuccess: () => { void cache.invalidateQueries({ queryKey: ['session'] }) },
+    onSuccess: async () => {
+      await cache.cancelQueries({ queryKey: sessionKey })
+      cache.setQueryData(sessionKey, { authenticated: true })
+    },
   })
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -65,12 +69,13 @@ function Workspace({ themeButton }: { themeButton: React.ReactNode }) {
   const logout = useMutation({
     mutationFn: () => api<void>('/auth/logout', json('POST')),
     onSuccess: async () => {
-      cache.removeQueries({ predicate: (query) => query.queryKey[0] !== 'session' })
-      await cache.invalidateQueries({ queryKey: ['session'] })
+      await cache.cancelQueries({ queryKey: sessionKey })
+      cache.setQueryData(sessionKey, { authenticated: false })
     },
   })
   const current = nav.find(({ route }) => route === location.pathname)
   return <div className="layout">
+    <a className="skip-link" href="#main">Skip to content</a>
     <aside className="sidebar">
       <Brand />
       <nav aria-label="Workspace">
@@ -99,7 +104,7 @@ function Workspace({ themeButton }: { themeButton: React.ReactNode }) {
           {themeButton}
         </div>
       </header>
-      <main className="content" id="main">
+      <main className="content" id="main" tabIndex={-1}>
         <ErrorMessage error={logout.error} />
         <Routes>
           <Route index element={<Dashboard />} />
@@ -117,9 +122,28 @@ function Workspace({ themeButton }: { themeButton: React.ReactNode }) {
 }
 
 export function App() {
+  const cache = useQueryClient()
   const [theme, setTheme] = useState(() => localStorage.getItem('opsdesk-theme') === 'light'
     ? 'light' : 'dark')
-  const session = useData<{ authenticated: boolean }>(['session'], '/auth/session')
+  const session = useQuery({
+    queryKey: sessionKey,
+    queryFn: async ({ signal }) => {
+      try {
+        return await api<{ authenticated: boolean }>('/auth/session', { signal })
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) return { authenticated: false }
+        throw error
+      }
+    },
+    refetchInterval: 30_000,
+  })
+  const authenticated = session.data?.authenticated
+  useEffect(() => {
+    if (authenticated === false) {
+      cache.removeQueries({ predicate: (query) => query.queryKey[0] !== sessionKey[0] })
+      cache.getMutationCache().clear()
+    }
+  }, [authenticated, cache])
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('opsdesk-theme', theme)
@@ -130,10 +154,8 @@ export function App() {
     {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
   </button>
   if (session.isPending) return <div className="login"><Pending /></div>
-  if (session.error instanceof ApiError && session.error.status === 401) {
-    return <Login themeButton={themeButton} />
-  }
-  if (session.isError) return <div className="login"><section className="login-card">
+  if (authenticated === false) return <Login themeButton={themeButton} />
+  if (session.isError && !authenticated) return <div className="login"><section className="login-card">
     <Brand /><ErrorMessage error={session.error} />
     <button onClick={() => void session.refetch()}>Retry</button>
   </section></div>

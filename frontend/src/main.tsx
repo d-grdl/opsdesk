@@ -12,6 +12,7 @@ const cache = new QueryClient({
       retry: (failures, error) => !(error instanceof ApiError && error.status < 500) && failures < 2,
       staleTime: 5000,
     },
+    mutations: { gcTime: 0 },
   },
 })
 
