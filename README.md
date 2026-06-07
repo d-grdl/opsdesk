@@ -40,13 +40,13 @@ These screenshots use an isolated test fixture. The SSH test server supplies sam
 
 4. Open <http://localhost:8080> and sign in with the password you selected.
 
-The web service binds to loopback. For remote access, use an HTTPS reverse proxy on the host, set `APP_ORIGIN` to the exact public origin, and forward WebSocket upgrades. Restrict operator access at the proxy or network layer when exposing webhook ingress to outside systems. Only `/hooks/*` needs to be reachable by webhook senders. The API and worker metrics ports are private to the Compose network.
+The web service binds to loopback. For remote access, use an HTTPS reverse proxy on the host, set `APP_ORIGIN` to the exact public origin, and forward WebSocket upgrades. Configure HSTS on the HTTPS proxy once HTTPS is working on that hostname. Restrict operator access at the proxy or network layer when exposing webhook ingress to outside systems. Only `/hooks/*` needs to be reachable by webhook senders. The API and worker metrics ports are private to the Compose network.
 
 ### Configuration
 
 | Variable | Purpose |
 | --- | --- |
-| `APP_ORIGIN` | Exact browser origin without a trailing slash. HTTPS is required outside loopback. |
+| `APP_ORIGIN` | Exact browser origin with no trailing slash or explicit default port, for example `https://opsdesk.example.com`. HTTPS is required outside loopback. |
 | `DATABASE_URL` | SQLAlchemy PostgreSQL URL using the `postgresql+asyncpg` scheme. |
 | `POSTGRES_PASSWORD` | Password used to initialize the Compose database. |
 | `REDIS_URL` | Redis URL used for sessions, rate limits, worker heartbeat, and live events. |
@@ -100,11 +100,13 @@ An active incident is unique per target and rule. It resolves on a successful ch
 
 ## Security and operations
 
-- The operator can manage every saved target in the instance. The session cookie is HTTP-only and SameSite Strict, with the Secure flag enabled for HTTPS. Mutations and WebSocket connections enforce the configured origin. Public intake requires a separate endpoint token.
+- The operator can manage every saved target in the instance. The session cookie is HTTP-only and SameSite Strict. HTTPS uses a Secure, host-only cookie with the `__Host-` prefix. Existing HTTPS sessions from earlier versions require a fresh sign-in. Mutations and WebSocket connections enforce the configured origin. Public intake requires a separate endpoint token.
+- The sign-in limit is 12 requests per minute per proxy peer. The limit expires automatically and does not lock the operator account. Keep the login route restricted to trusted networks, or configure rate limiting by client address on an external proxy.
+- The API enforces a 256 KiB body limit and a 10-second upload deadline for operator mutations and authorized webhook intake. Keep the API port private and terminate public HTTPS at the reverse proxy.
 - SSH uses the saved host key and verifies it before presenting credentials. Terminals are operator-only, have a one-hour cap, and recheck the session during use. Prefer dedicated SSH accounts with the permissions each account requires.
 - Fernet protects SSH credentials and webhook bodies at rest. Header names matching common secret fields are redacted. Other header values, the query string, and destination URLs are retained as metadata. Treat the database and backups as sensitive. Back up PostgreSQL and the encryption keys separately, and retain any key still needed to decrypt stored data.
-- HTTP checks and replays vet DNS answers, connect to validated addresses, verify TLS, and disable redirects and proxy inheritance. Keep private-network allowlists as narrow as possible. Use network egress controls for stricter isolation.
-- Replays send the captured HTTP method, body, and supported content headers to the configured URL. They omit captured authentication headers, cookies, and query parameters. A delivery ID deduplicates submissions. OpsDesk records the attempt before sending it and never automatically retries an ambiguous delivery. A pending delivery whose API request was interrupted becomes **Unknown** during cleanup. Check the destination before manually replaying it again.
+- HTTP checks and replays vet DNS answers, connect to validated addresses, verify TLS, and disable redirects and proxy inheritance. A check reports expiry from the certificate on the connection that served the response. Keep private-network allowlists as narrow as possible. Use network egress controls for stricter isolation.
+- Replays send the captured HTTP method, body, and supported content headers to the confirmed URL. A capture with ambiguous content type or unsupported content encoding remains available to inspect and download. Replays omit captured authentication headers, cookies, and query parameters. A delivery ID deduplicates submissions for the same capture and destination. OpsDesk records the attempt before sending it and never automatically retries an ambiguous delivery. A pending delivery whose API request was interrupted becomes **Unknown** during cleanup. Check the destination before manually replaying it again.
 - Changing a webhook token invalidates the previous token. Ingress is rate-limited by endpoint and proxy peer. If the deployment has public traffic, configure a suitable per-client limit at the external proxy.
 - During an upgrade, back up the database, rebuild the services, and allow the migration container to finish. The readiness endpoint checks PostgreSQL and Redis. Monitor backlog via stale targets, worker heartbeat, and check rates.
 
@@ -157,7 +159,7 @@ npm run typecheck
 npm run build
 ```
 
-GitHub Actions runs the backend tests against PostgreSQL and Redis, checks the frontend, and builds and smoke-tests the Compose stack.
+GitHub Actions runs the backend tests against PostgreSQL and Redis, audits the locked Python and npm dependencies, checks the frontend, and builds and smoke-tests the Compose stack.
 
 ## License
 

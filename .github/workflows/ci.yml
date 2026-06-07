@@ -40,6 +40,10 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install uv==0.13.13
       - run: uv sync --locked --extra dev
+      - name: Audit locked Python dependencies
+        run: |
+          uv export --locked --no-emit-project --extra dev --no-header --no-annotate --no-hashes -o "$RUNNER_TEMP/opsdesk-requirements.txt"
+          uvx pip-audit@2.10.1 -r "$RUNNER_TEMP/opsdesk-requirements.txt" --no-deps --disable-pip --progress-spinner off
       - run: uv run --no-sync ruff format --check .
       - run: uv run --no-sync ruff check .
       - run: uv run --no-sync mypy opsdesk
@@ -58,6 +62,7 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=moderate
       - run: npm run lint
       - run: npm run build
 
@@ -71,11 +76,16 @@ jobs:
           docker build --tag opsdesk-backend:local backend
           cp .env.example .env
           docker run --rm -i --entrypoint python opsdesk-backend:local - >> .env <<'PY'
+          from secrets import token_urlsafe
+
           from argon2 import PasswordHasher
           from cryptography.fernet import Fernet
 
           print(f"ADMIN_PASSWORD_HASH='{PasswordHasher().hash('ci-operator-password')}'")
           print(f"ENCRYPTION_KEYS={Fernet.generate_key().decode()}")
+          password = token_urlsafe(24)
+          print(f"POSTGRES_PASSWORD={password}")
+          print(f"DATABASE_URL=postgresql+asyncpg://opsdesk:{password}@db:5432/opsdesk")
           PY
           docker compose config --quiet
       - run: docker compose up --build --wait --wait-timeout 180

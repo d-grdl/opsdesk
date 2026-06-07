@@ -2,6 +2,13 @@
 	admin off
 	auto_https off
 	persist_config off
+	servers {
+		max_header_size 32KiB
+		timeouts {
+			read_header 10s
+			idle 60s
+		}
+	}
 }
 
 http://:8080 {
@@ -10,11 +17,12 @@ http://:8080 {
 		-Server
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "no-referrer"
+		Cross-Origin-Opener-Policy "same-origin"
 		X-Frame-Options "DENY"
 		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 	}
 
-	@api path /api/* /hooks/* /health
+	@api path /api /api/* /hooks /hooks/* /health
 	handle @api {
 		request_body {
 			max_size 300KiB
