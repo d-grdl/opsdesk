@@ -115,11 +115,19 @@ class WorkspaceWindow(QMainWindow):
         self.network.setProxy(QNetworkProxy(QNetworkProxy.ProxyType.NoProxy))
         self.backend = QProcess(self)
         self.backend.errorOccurred.connect(self.backend_launch_error)
+        self.backend.finished.connect(self.backend_finished)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.probe)
+        self.stop_timer = QTimer(self)
+        self.stop_timer.setSingleShot(True)
+        self.stop_timer.timeout.connect(self.backend.kill)
+        self.health_reply: QNetworkReply | None = None
         self.deadline: float | None = None
         self.closing = False
+        self.stopping_backend = False
+        self.restart_backend = False
+        self.backend_failed = False
         QTimer.singleShot(0, self.connect_workspace)
 
     def show_status(self, message: str, *, retry: bool = False) -> None:
@@ -128,7 +136,9 @@ class WorkspaceWindow(QMainWindow):
         self.panels.setCurrentIndex(0)
 
     def connect_workspace(self) -> None:
+        self.backend_failed = False
         self.connection_menu.setEnabled(False)
+        self.stop_probing()
         self.page.server = self.server
         self.show_status(f"Connecting to OpsDesk\n{self.server}")
         if self.server == LOCAL:
@@ -145,9 +155,21 @@ class WorkspaceWindow(QMainWindow):
             QNetworkRequest.RedirectPolicy.ManualRedirectPolicy,
         )
         reply = self.network.get(request)
+        self.health_reply = reply
         reply.finished.connect(lambda: self.check_health(reply))
 
+    def stop_probing(self) -> None:
+        self.timer.stop()
+        if self.health_reply is not None:
+            reply = self.health_reply
+            self.health_reply = None
+            reply.abort()
+
     def check_health(self, reply: QNetworkReply) -> None:
+        if reply is not self.health_reply:
+            reply.deleteLater()
+            return
+        self.health_reply = None
         try:
             status = reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute)
             payload = bytes(reply.readAll().data())
@@ -165,11 +187,16 @@ class WorkspaceWindow(QMainWindow):
         elif (
             self.backend.state() == QProcess.ProcessState.NotRunning or monotonic() >= self.deadline
         ):
-            self.backend_error()
+            self.backend_error("Could not start local OpsDesk. Check PostgreSQL and Redis.")
         else:
             self.timer.start(350)
 
     def start_backend(self) -> None:
+        if self.backend.state() != QProcess.ProcessState.NotRunning:
+            self.restart_backend = True
+            self.stop_backend()
+            return
+
         if getattr(sys, "frozen", False):
             folder = Path(sys.executable).resolve().parent
             frontend = Path(getattr(sys, "_MEIPASS", folder)) / "frontend"
@@ -200,37 +227,53 @@ class WorkspaceWindow(QMainWindow):
             self.connection_menu.setEnabled(True)
             return
 
-        self.stop_backend()
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert("APP_ORIGIN", LOCAL)
         self.backend.setProcessEnvironment(environment)
         self.backend.setWorkingDirectory(str(folder))
         self.deadline = monotonic() + 45
         self.show_status("Starting the OpsDesk API and background worker…")
-        self.backend.start(str(program), [*args, str(frontend), str(self.log_file)])
         self.timer.start(350)
+        self.backend.start(str(program), [*args, str(frontend), str(self.log_file)])
 
     def backend_launch_error(self, error: QProcess.ProcessError) -> None:
-        if not self.closing and error == QProcess.ProcessError.FailedToStart:
-            self.timer.stop()
-            self.show_status(
-                f"Could not launch the backend.\n{self.backend.errorString()}", retry=True
-            )
-            self.connection_menu.setEnabled(True)
-
-    def backend_error(self) -> None:
-        if self.closing:
+        if error != QProcess.ProcessError.FailedToStart:
             return
-        self.timer.stop()
+        self.stop_timer.stop()
+        self.stopping_backend = False
+        self.restart_backend = False
+        if self.closing:
+            self.close()
+            return
+        self.backend_error(f"Could not launch the backend.\n{self.backend.errorString()}")
+
+    def backend_error(self, message: str) -> None:
+        self.backend_failed = True
+        self.stop_probing()
+        self.view.stop()
+        self.show_status(f"{message}\nStartup log: {self.log_file}", retry=True)
         self.stop_backend()
-        self.show_status(
-            "Could not start local OpsDesk. Check PostgreSQL and Redis.\n"
-            f"Startup log: {self.log_file}",
-            retry=True,
-        )
-        self.connection_menu.setEnabled(True)
+        self.retry.setEnabled(not self.stopping_backend)
+        self.connection_menu.setEnabled(not self.stopping_backend)
+
+    def backend_finished(self) -> None:
+        self.stop_timer.stop()
+        expected = self.stopping_backend
+        self.stopping_backend = False
+        if self.closing:
+            self.close()
+        elif self.restart_backend:
+            self.restart_backend = False
+            self.start_backend()
+        elif expected:
+            self.retry.setEnabled(True)
+            self.connection_menu.setEnabled(True)
+        elif self.server == LOCAL:
+            self.backend_error("The local OpsDesk backend stopped.")
 
     def workspace_loaded(self, ok: bool) -> None:
+        if self.closing or self.backend_failed:
+            return
         self.connection_menu.setEnabled(True)
         if ok:
             self.panels.setCurrentWidget(self.view)
@@ -271,16 +314,20 @@ class WorkspaceWindow(QMainWindow):
             download.accept()
 
     def stop_backend(self) -> None:
-        if self.backend.state() != QProcess.ProcessState.NotRunning:
+        if not self.stopping_backend and self.backend.state() != QProcess.ProcessState.NotRunning:
+            self.stopping_backend = True
+            self.stop_timer.start(4000)
             self.backend.closeWriteChannel()
-            if not self.backend.waitForFinished(3500):
-                self.backend.kill()
-                self.backend.waitForFinished(1000)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self.closing = True
-        self.timer.stop()
-        self.stop_backend()
+        self.stop_probing()
+        self.connection_menu.setEnabled(False)
+        self.retry.setEnabled(False)
+        if self.backend.state() != QProcess.ProcessState.NotRunning:
+            event.ignore()
+            self.stop_backend()
+            return
         super().closeEvent(event)
 
 
@@ -291,10 +338,18 @@ def main() -> None:
         QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
     )
     data /= "OpsDesk"
-    data.mkdir(parents=True, exist_ok=True)
+    try:
+        data.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        QMessageBox.warning(None, "OpsDesk", f"Could not open the data directory.\n{error}")
+        return
     lock = QLockFile(str(data / "desktop.lock"))
+    lock.setStaleLockTime(0)
     if not lock.tryLock(0):
-        QMessageBox.information(None, "OpsDesk", "OpsDesk is already open.")
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            QMessageBox.information(None, "OpsDesk", "OpsDesk is already open.")
+        else:
+            QMessageBox.warning(None, "OpsDesk", f"Could not lock the data directory.\n{data}")
         return
     window = WorkspaceWindow(data)
     window.show()

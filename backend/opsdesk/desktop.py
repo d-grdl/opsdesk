@@ -40,6 +40,14 @@ def mount_workspace(frontend: Path) -> None:
         return FileResponse(frontend / "index.html", headers=SECURITY_HEADERS)
 
 
+async def supervise_worker(server: uvicorn.Server) -> None:
+    try:
+        await work()
+        raise RuntimeError("Desktop worker exited unexpectedly")
+    finally:
+        server.should_exit = True
+
+
 async def serve(listener: socket.socket) -> None:
     server = uvicorn.Server(
         uvicorn.Config(
@@ -60,7 +68,7 @@ async def serve(listener: socket.socket) -> None:
     threading.Thread(target=wait_for_window_close, daemon=True).start()
     async with lifespan(app):
         await redis().ping()
-        worker = asyncio.create_task(work())
+        worker = asyncio.create_task(supervise_worker(server))
         try:
             await server.serve(sockets=[listener])
         finally:
