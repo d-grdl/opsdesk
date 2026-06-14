@@ -42,6 +42,27 @@ These screenshots use an isolated test fixture. The SSH test server supplies sam
 
 The web service binds to loopback. For remote access, use an HTTPS reverse proxy on the host, set `APP_ORIGIN` to the exact public origin, and forward WebSocket upgrades. Configure HSTS on the HTTPS proxy once HTTPS is working on that hostname. Restrict operator access at the proxy or network layer when exposing webhook ingress to outside systems. Only `/hooks/*` needs to be reachable by webhook senders. The API and worker metrics ports are private to the Compose network.
 
+### Windows desktop client
+
+The Python desktop client uses PySide6 and Qt WebEngine to display the OpsDesk workspace in its own window. At `http://localhost:8080`, it reuses a ready instance or runs migrations and starts the local API and worker. Closing the window stops the backend it started.
+
+Configure `.env` with the settings under **Local development** and start PostgreSQL and Redis. In `frontend/`, run `npm ci` and `npm run build`. From `backend/`, install and start the desktop client.
+
+```powershell
+uv sync --locked --extra desktop
+uv run --locked --extra desktop python ../desktop/windows.py
+```
+
+To build a Windows x64 distribution, run the following from `backend/` with the frontend already built.
+
+```powershell
+uv run --locked --extra desktop --extra desktop-build pyinstaller --noconfirm --distpath ../desktop/dist --workpath ../desktop/build ../desktop/OpsDesk.spec
+```
+
+Keep the contents of `desktop\dist\OpsDesk` together. The executable can use the repository's `.env` when run from the build folder. For a standalone copy of the distribution, place the configured `.env` beside `OpsDesk.exe`. Startup diagnostics go to `%LOCALAPPDATA%\OpsDesk\backend.log`.
+
+Use **Connection → Server address** for a remote HTTPS deployment or the Vite server at `http://localhost:5173`. Enter the server's configured `APP_ORIGIN`.
+
 ### Configuration
 
 | Variable | Purpose |

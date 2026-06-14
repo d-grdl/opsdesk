@@ -164,29 +164,25 @@ async def retention() -> None:
 async def work() -> None:
     cleanup_due = now()
     heartbeat_due = now()
-    try:
-        while True:
-            try:
-                if now() >= heartbeat_due:
-                    try:
-                        await redis().setex("opsdesk:worker", 45, "online")
-                    except RedisError:
-                        log.warning("Worker heartbeat unavailable")
-                    heartbeat_due = now() + timedelta(seconds=10)
-                if now() >= cleanup_due:
-                    await retention()
-                    cleanup_due = now() + timedelta(minutes=5)
-                jobs = await claim()
-                if jobs:
-                    await asyncio.gather(*(execute(job) for job in jobs))
-                else:
-                    await asyncio.sleep(2)
-            except (SQLAlchemyError, RedisError, OSError):
-                log.exception("Worker dependency unavailable")
-                await asyncio.sleep(5)
-    finally:
-        await redis().aclose()
-        await engine().dispose()
+    while True:
+        try:
+            if now() >= heartbeat_due:
+                try:
+                    await redis().setex("opsdesk:worker", 45, "online")
+                except RedisError:
+                    log.warning("Worker heartbeat unavailable")
+                heartbeat_due = now() + timedelta(seconds=10)
+            if now() >= cleanup_due:
+                await retention()
+                cleanup_due = now() + timedelta(minutes=5)
+            jobs = await claim()
+            if jobs:
+                await asyncio.gather(*(execute(job) for job in jobs))
+            else:
+                await asyncio.sleep(2)
+        except (SQLAlchemyError, RedisError, OSError):
+            log.exception("Worker dependency unavailable")
+            await asyncio.sleep(5)
 
 
 async def run_until_shutdown() -> None:
@@ -194,7 +190,11 @@ async def run_until_shutdown() -> None:
     task = asyncio.create_task(work())
     with contextlib.suppress(NotImplementedError):
         loop.add_signal_handler(signal.SIGTERM, task.cancel)
-    await task
+    try:
+        await task
+    finally:
+        await redis().aclose()
+        await engine().dispose()
 
 
 def main() -> None:
